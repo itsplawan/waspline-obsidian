@@ -830,15 +830,10 @@ function apply(plugin) {
   const pal = resolvePalette(s, theme);
   body.classList.toggle("waspline-line", lineMode && inReading);
   body.classList.toggle("waspline-live", s.enabled && inEditing);
-  body.classList.toggle("waspline-headings", s.enabled && s.includeHeadings);
   body.style.setProperty("--wl-color-1", pal.c1);
   body.style.setProperty("--wl-color-2", pal.c2);
   body.style.setProperty("--wl-text", pal.base);
   body.style.setProperty("--wl-fade", fade.toFixed(1) + "%");
-  body.style.setProperty(
-    "--wl-fade-ch",
-    (Math.max(0, Math.min(100, s.gradientSize)) * 0.8).toFixed(1) + "ch"
-  );
   if (lineMode && inReading) paintLineGradients(plugin, s, fade, pal);
   else clearPainted(plugin);
   if (s.enabled && inEditing) paintEditorLines(plugin, s, fade, pal);
@@ -919,7 +914,8 @@ function paintLineGradients(plugin, s, fade, pal) {
     plugin._wlBlockSig = /* @__PURE__ */ new WeakMap();
   }
   const marks = plugin._wlBlockSig;
-  const selector = s.includeHeadings ? `${BODY_BLOCKS}, ${HEADING_BLOCKS}` : BODY_BLOCKS;
+  const selector = `${BODY_BLOCKS}, ${HEADING_BLOCKS}`;
+  const sectionLines = sectionLineMap(plugin);
   const measured = [];
   let total = 0;
   for (const container of containers) {
@@ -931,28 +927,41 @@ function paintLineGradients(plugin, s, fade, pal) {
       if (section.matches(selector)) blocks.push(section);
       blocks.push(...section.querySelectorAll(selector));
       if (!blocks.length) continue;
-      const base = textHash(section.textContent || "") % 4;
+      const start = sectionLines.get(section);
+      const base = typeof start === "number" ? start : textHash(section.textContent || "") % 4;
       let offset = 0;
       for (const block of blocks) {
         if (block.closest(SKIP_ANCESTORS)) continue;
+        const isHeading = block.matches(HEADING_BLOCKS);
+        const paint = !isHeading || s.includeHeadings;
         const hash = textHash(block.textContent || "");
         const mark = marks.get(block);
-        if (mark && mark.sig === sig && mark.hash === hash && block.isConnected) continue;
-        const lines = measureLines(block);
-        if (!lines.length) continue;
-        total += lines.length;
+        const fresh = mark && mark.sig === sig && mark.hash === hash && block.isConnected;
+        let rows;
+        if (fresh) {
+          rows = mark.rows;
+        } else {
+          const lines = measureLines(block);
+          rows = lines.length;
+          marks.set(block, { sig, hash, rows });
+          if (!rows) continue;
+          if (paint) {
+            measured.push({
+              block,
+              hash,
+              lines,
+              phase: (base + offset) % 4,
+              base: pal.base,
+              // Border widths shift the padding box, where positions start.
+              originX: block.getBoundingClientRect().left + block.clientLeft,
+              originY: block.getBoundingClientRect().top + block.clientTop
+            });
+          }
+        }
+        if (!rows) continue;
+        total += rows;
         if (total > MAX_PAINTED_LINES) break;
-        measured.push({
-          block,
-          hash,
-          lines,
-          phase: (base + offset) % 4,
-          base: pal.base,
-          // Border widths shift the padding box, where background positions start.
-          originX: block.getBoundingClientRect().left + block.clientLeft,
-          originY: block.getBoundingClientRect().top + block.clientTop
-        });
-        offset += lines.length;
+        offset += rows;
       }
     }
   }
@@ -978,7 +987,8 @@ function paintLineGradients(plugin, s, fade, pal) {
     st.setProperty("background-size", sizes.join(", "));
     st.setProperty("background-position", positions.join(", "));
     st.setProperty("background-repeat", "no-repeat");
-    marks.set(item.block, { sig, hash: item.hash });
+    item.block.setAttribute("data-wl-painted", "1");
+    marks.set(item.block, { sig, hash: item.hash, rows: item.lines.length });
     plugin._wlPainted.add(item.block);
   }
   if (plugin._wlPainted.size > 4e3) {
@@ -1056,38 +1066,55 @@ function watchScroller(plugin, el, handler) {
   el._wlWatched = true;
   plugin.registerDomEvent(el, "scroll", handler, { passive: true });
 }
+function sectionLineMap(plugin) {
+  const map = /* @__PURE__ */ new WeakMap();
+  for (const leaf of plugin.app.workspace.getLeavesOfType("markdown")) {
+    const renderer = leaf.view && leaf.view.previewMode && leaf.view.previewMode.renderer;
+    const sections = renderer && renderer.sections;
+    if (!Array.isArray(sections)) continue;
+    for (const section of sections) {
+      if (!section || !section.el) continue;
+      const start = section.start;
+      const line = typeof start === "number" ? start : start && typeof start.line === "number" ? start.line : null;
+      if (line !== null) map.set(section.el, line);
+    }
+  }
+  return map;
+}
 function paintEditorLines(plugin, s, fade, pal) {
   unpaintEditor(plugin);
   if (!(fade > 0)) return;
   const measured = [];
   let total = 0;
+  let fallback = 0;
   for (const sv of document.querySelectorAll(".markdown-source-view.mod-cm6")) {
     if (!sv.isConnected || !sv.offsetParent) continue;
     watchScroller(plugin, sv.querySelector(".cm-scroller"), () => requestEditorPaint(plugin));
+    watchEditorDom(plugin, sv);
     const content = sv.querySelector(".cm-content");
     const cm = content && content.cmTile && content.cmTile.view;
-    const fromView = cm && Number(cm.defaultLineHeight);
-    const cssLineHeight = content ? parseFloat(getComputedStyle(content).lineHeight) : NaN;
-    const rowHeight = Number.isFinite(fromView) && fromView > 0 ? fromView : Number.isFinite(cssLineHeight) && cssLineHeight > 0 ? cssLineHeight : 24;
-    let fallback = 0;
     for (const el of sv.querySelectorAll(".cm-line")) {
       if (el.matches(EDITOR_SKIP)) continue;
       if (el.querySelector(".cm-embed-block, .cm-table-widget")) continue;
-      if (!s.includeHeadings && el.classList.contains("HyperMD-header")) continue;
+      const isHeading = el.classList.contains("HyperMD-header");
+      const paint = !isHeading || s.includeHeadings;
       const lines = measureLines(el);
-      if (!lines.length) continue;
-      total += lines.length;
-      if (total > MAX_PAINTED_LINES) break;
+      if (!lines.length) {
+        fallback++;
+        continue;
+      }
       let base = fallback;
       if (cm) {
         try {
-          const pos = cm.posAtDOM(el, 0);
-          base = Math.round(cm.lineBlockAt(pos).top / rowHeight);
+          base = cm.state.doc.lineAt(cm.posAtDOM(el, 0)).number - 1;
         } catch {
           base = fallback;
         }
       }
       fallback = base + lines.length;
+      if (!paint) continue;
+      total += lines.length;
+      if (total > MAX_PAINTED_LINES) break;
       const rect = el.getBoundingClientRect();
       measured.push({
         el,
@@ -1120,8 +1147,17 @@ function paintEditorLines(plugin, s, fade, pal) {
     st.setProperty("background-size", sizes.join(", "));
     st.setProperty("background-position", positions.join(", "));
     st.setProperty("background-repeat", "no-repeat");
+    item.el.setAttribute("data-wl-painted", "1");
     plugin._wlEditorPainted.add(item.el);
   }
+}
+function watchEditorDom(plugin, sv) {
+  const content = sv.querySelector(".cm-content");
+  if (!content || content._wlObserved) return;
+  content._wlObserved = true;
+  const observer = new MutationObserver(() => requestEditorPaint(plugin));
+  observer.observe(content, { childList: true, subtree: true, characterData: true });
+  plugin.register(() => observer.disconnect());
 }
 function unpaintEditor(plugin) {
   const painted = plugin._wlEditorPainted;
@@ -1135,6 +1171,7 @@ function unpaintEditor(plugin) {
     el.style.removeProperty("background-size");
     el.style.removeProperty("background-position");
     el.style.removeProperty("background-repeat");
+    el.removeAttribute("data-wl-painted");
   }
   painted.clear();
 }
@@ -1150,6 +1187,7 @@ function unpaintAll(plugin) {
     el.style.removeProperty("background-size");
     el.style.removeProperty("background-position");
     el.style.removeProperty("background-repeat");
+    el.removeAttribute("data-wl-painted");
   }
   painted.clear();
 }
@@ -1163,7 +1201,7 @@ function teardown(plugin) {
   unpaintEditor(plugin);
   const body = document.body;
   body.classList.remove("waspline-line", "waspline-live", "waspline-headings");
-  for (const prop of ["--wl-color-1", "--wl-color-2", "--wl-size", "--wl-fade", "--wl-fade-ch", "--wl-text"]) {
+  for (const prop of ["--wl-color-1", "--wl-color-2", "--wl-size", "--wl-fade", "--wl-text"]) {
     body.style.removeProperty(prop);
   }
   plugin._wlRoot = null;
