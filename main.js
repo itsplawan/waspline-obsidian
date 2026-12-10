@@ -791,9 +791,11 @@ var NESTED_BLOCKS = /* @__PURE__ */ new Set([
   "HR"
 ]);
 var SKIP_ANCESTORS = "pre, .callout, .markdown-embed, .popover, .math, .mermaid";
+var EDITOR_SKIP = ".HyperMD-codeblock, .HyperMD-frontmatter, .cm-embed-block";
 var frame = 0;
 var warnedLong = false;
 function requestRefresh(plugin) {
+  if (plugin._wlOff) return;
   if (frame) clearTimeout(frame);
   frame = setTimeout(() => {
     frame = 0;
@@ -803,6 +805,17 @@ function requestRefresh(plugin) {
 function fadePercent(size) {
   const s = Math.max(0, Math.min(100, Number(size) || 0));
   return Math.max(0, Math.min(200, s / 50 * 100));
+}
+function requestEditorPaint(plugin) {
+  for (const sv of document.querySelectorAll(".markdown-source-view.mod-cm6")) {
+    if (!sv.isConnected || !sv.offsetParent) continue;
+    const content = sv.querySelector(".cm-content");
+    const cm = content && content.cmTile && content.cmTile.view;
+    if (cm && typeof cm.requestMeasure === "function") {
+      cm.requestMeasure({ write: () => apply(plugin) });
+    }
+  }
+  requestRefresh(plugin);
 }
 function apply(plugin) {
   const W = window.WaspLine;
@@ -828,6 +841,8 @@ function apply(plugin) {
   );
   if (lineMode && inReading) paintLineGradients(plugin, s, fade, pal);
   else clearPainted(plugin);
+  if (s.enabled && inEditing) paintEditorLines(plugin, s, fade, pal);
+  else unpaintEditor(plugin);
   if (!s.enabled || s.mode !== "glyph" || !inReading) {
     W.reset();
     plugin._wlRoot = null;
@@ -884,7 +899,10 @@ function paintLineGradients(plugin, s, fade, pal) {
   }
   const containers = [];
   for (const el of document.querySelectorAll(".markdown-preview-view")) {
-    if (el.isConnected) containers.push(el);
+    if (!el.isConnected) continue;
+    containers.push(el);
+    watchScroller(plugin, el, () => requestRefresh(plugin));
+    watchScroller(plugin, el.parentElement, () => requestRefresh(plugin));
   }
   const sig = JSON.stringify([
     pal.c1,
@@ -898,7 +916,9 @@ function paintLineGradients(plugin, s, fade, pal) {
   if (plugin._wlPaintSig !== sig) {
     unpaintAll(plugin);
     plugin._wlPaintSig = sig;
+    plugin._wlBlockSig = /* @__PURE__ */ new WeakMap();
   }
+  const marks = plugin._wlBlockSig;
   const selector = s.includeHeadings ? `${BODY_BLOCKS}, ${HEADING_BLOCKS}` : BODY_BLOCKS;
   const measured = [];
   let total = 0;
@@ -915,12 +935,16 @@ function paintLineGradients(plugin, s, fade, pal) {
       let offset = 0;
       for (const block of blocks) {
         if (block.closest(SKIP_ANCESTORS)) continue;
+        const hash = textHash(block.textContent || "");
+        const mark = marks.get(block);
+        if (mark && mark.sig === sig && mark.hash === hash && block.isConnected) continue;
         const lines = measureLines(block);
         if (!lines.length) continue;
         total += lines.length;
         if (total > MAX_PAINTED_LINES) break;
         measured.push({
           block,
+          hash,
           lines,
           phase: (base + offset) % 4,
           base: pal.base,
@@ -954,6 +978,7 @@ function paintLineGradients(plugin, s, fade, pal) {
     st.setProperty("background-size", sizes.join(", "));
     st.setProperty("background-position", positions.join(", "));
     st.setProperty("background-repeat", "no-repeat");
+    marks.set(item.block, { sig, hash: item.hash });
     plugin._wlPainted.add(item.block);
   }
   if (plugin._wlPainted.size > 4e3) {
@@ -1026,6 +1051,93 @@ function measureLines(block) {
   lines.sort((a, b) => a.top - b.top);
   return lines;
 }
+function watchScroller(plugin, el, handler) {
+  if (!el || el._wlWatched) return;
+  el._wlWatched = true;
+  plugin.registerDomEvent(el, "scroll", handler, { passive: true });
+}
+function paintEditorLines(plugin, s, fade, pal) {
+  unpaintEditor(plugin);
+  if (!(fade > 0)) return;
+  const measured = [];
+  let total = 0;
+  for (const sv of document.querySelectorAll(".markdown-source-view.mod-cm6")) {
+    if (!sv.isConnected || !sv.offsetParent) continue;
+    watchScroller(plugin, sv.querySelector(".cm-scroller"), () => requestEditorPaint(plugin));
+    const content = sv.querySelector(".cm-content");
+    const cm = content && content.cmTile && content.cmTile.view;
+    const fromView = cm && Number(cm.defaultLineHeight);
+    const cssLineHeight = content ? parseFloat(getComputedStyle(content).lineHeight) : NaN;
+    const rowHeight = Number.isFinite(fromView) && fromView > 0 ? fromView : Number.isFinite(cssLineHeight) && cssLineHeight > 0 ? cssLineHeight : 24;
+    let fallback = 0;
+    for (const el of sv.querySelectorAll(".cm-line")) {
+      if (el.matches(EDITOR_SKIP)) continue;
+      if (el.querySelector(".cm-embed-block, .cm-table-widget")) continue;
+      if (!s.includeHeadings && el.classList.contains("HyperMD-header")) continue;
+      const lines = measureLines(el);
+      if (!lines.length) continue;
+      total += lines.length;
+      if (total > MAX_PAINTED_LINES) break;
+      let base = fallback;
+      if (cm) {
+        try {
+          const pos = cm.posAtDOM(el, 0);
+          base = Math.round(cm.lineBlockAt(pos).top / rowHeight);
+        } catch {
+          base = fallback;
+        }
+      }
+      fallback = base + lines.length;
+      const rect = el.getBoundingClientRect();
+      measured.push({
+        el,
+        lines,
+        base,
+        originX: rect.left + el.clientLeft,
+        originY: rect.top + el.clientTop
+      });
+    }
+  }
+  for (const item of measured) {
+    const images = [];
+    const sizes = [];
+    const positions = [];
+    for (let i = 0; i < item.lines.length; i++) {
+      const n = item.base + i;
+      const line = item.lines[i];
+      const colour = Math.floor(n / 2) % 2 === 0 ? pal.c1 : pal.c2;
+      const dir = n % 2 === 0 ? 270 : 90;
+      const w = Math.max(1, line.right - line.left);
+      const h = Math.max(1, line.bottom - line.top);
+      images.push(`linear-gradient(${dir}deg, ${colour} 0%, ${pal.base} ${fade}%)`);
+      sizes.push(`${w.toFixed(1)}px ${h.toFixed(1)}px`);
+      positions.push(
+        `${(line.left - item.originX).toFixed(1)}px ${(line.top - item.originY).toFixed(1)}px`
+      );
+    }
+    const st = item.el.style;
+    st.setProperty("background-image", images.join(", "));
+    st.setProperty("background-size", sizes.join(", "));
+    st.setProperty("background-position", positions.join(", "));
+    st.setProperty("background-repeat", "no-repeat");
+    plugin._wlEditorPainted.add(item.el);
+  }
+}
+function unpaintEditor(plugin) {
+  const painted = plugin._wlEditorPainted;
+  if (!painted || !painted.size) return;
+  for (const el of painted) {
+    if (!el.isConnected) {
+      painted.delete(el);
+      continue;
+    }
+    el.style.removeProperty("background-image");
+    el.style.removeProperty("background-size");
+    el.style.removeProperty("background-position");
+    el.style.removeProperty("background-repeat");
+  }
+  painted.clear();
+}
 function unpaintAll(plugin) {
   const painted = plugin._wlPainted;
   if (!painted || !painted.size) return;
@@ -1048,6 +1160,7 @@ function clearPainted(plugin) {
 function teardown(plugin) {
   if (window.WaspLine) window.WaspLine.reset();
   clearPainted(plugin);
+  unpaintEditor(plugin);
   const body = document.body;
   body.classList.remove("waspline-line", "waspline-live", "waspline-headings");
   for (const prop of ["--wl-color-1", "--wl-color-2", "--wl-size", "--wl-fade", "--wl-fade-ch", "--wl-text"]) {
@@ -1140,6 +1253,8 @@ var WaspLinePlugin = class extends import_obsidian3.Plugin {
     this.settings = mergeSettings(await this.loadData());
     this._wlPainted = /* @__PURE__ */ new Set();
     this._wlPaintSig = null;
+    this._wlBlockSig = /* @__PURE__ */ new WeakMap();
+    this._wlEditorPainted = /* @__PURE__ */ new Set();
     this.addSettingTab(new WaspLineSettingTab(this.app, this));
     this.addRibbonIcon("highlighter", "Toggle WaspLine", () => this.toggle());
     this.addCommand({
@@ -1153,12 +1268,20 @@ var WaspLinePlugin = class extends import_obsidian3.Plugin {
       callback: () => requestRefresh(this)
     });
     const resurface = () => requestRefresh(this);
-    this.registerEvent(this.app.workspace.on("layout-change", resurface));
-    this.registerEvent(this.app.workspace.on("active-leaf-change", resurface));
-    this.registerEvent(this.app.workspace.on("file-open", resurface));
-    this.app.workspace.onLayoutReady(resurface);
+    const resurfaceSoon = () => {
+      requestRefresh(this);
+      window.clearTimeout(this._wlLate);
+      this._wlLate = window.setTimeout(resurface, 140);
+    };
+    this.registerEvent(this.app.workspace.on("layout-change", resurfaceSoon));
+    this.registerEvent(this.app.workspace.on("active-leaf-change", resurfaceSoon));
+    this.registerEvent(this.app.workspace.on("file-open", resurfaceSoon));
+    this.registerDomEvent(window, "resize", resurface);
+    this.app.workspace.onLayoutReady(resurfaceSoon);
   }
   onunload() {
+    this._wlOff = true;
+    window.clearTimeout(this._wlLate);
     teardown(this);
   }
   async saveSettings() {

@@ -27,6 +27,31 @@ That writes `obsidian/main.js`. Obsidian needs three files side by side in
 2. BRAT → *Add beta plugin* → `itsplawan/waspline-obsidian`.
 3. Enable **WaspLine Reader**, then open a note in Reading view.
 
+## Releasing
+
+Obsidian and BRAT read `manifest.json`, `main.js` and `styles.css` from the
+mirror repo [`itsplawan/waspline-obsidian`](https://github.com/itsplawan/waspline-obsidian),
+which is generated — never edit it by hand.
+
+```bash
+npm run release --prefix obsidian      # build, sync mirror, cut the release
+npm run package --prefix obsidian      # build into dist/obsidian only
+```
+
+The script builds `main.js` from `obsidian/src` (inlining the shared core),
+copies the plugin files to the mirror, and attaches them to a release tagged
+with the manifest version. Publishing is idempotent: running it twice with no
+source changes leaves the mirror alone.
+
+Pushing a tag such as `obsidian-v0.1.0` runs the same script in CI. That path
+needs a token with `repo` scope on the mirror stored as the
+`OBSIDIAN_MIRROR_TOKEN` secret, because the workflow's own `GITHUB_TOKEN`
+cannot write to another repository; without the secret the tag only builds.
+
+To publish a new version: bump `version` in `manifest.json`, add the version to
+`versions.json` (mapping to its `minAppVersion`), add a `CHANGELOG.md` section,
+then run the release script and commit.
+
 ## Settings
 
 | Setting | Default | Notes |
@@ -59,8 +84,16 @@ On a dark page the colours are lifted 45% toward white (the text colour 88%),
 which is what the extension does; pure `#0000FF` is close to unreadable on a dark
 background and the clipped text loses subpixel smoothing.
 
-The editor has no per-line text measurement, so its fade is expressed in
-characters (around 40 at the default 50), like the extension's web-page mode.
+The editor is painted the same way. CodeMirror keeps one element per *source*
+line, so a long line that wraps would otherwise get a single gradient stretched
+down the whole block — colour along one edge, plain at the other, identical on
+every row. The plugin measures each editor line's visual rows and paints one
+layer each, and takes the row number from CodeMirror's own document coordinates
+so a row keeps its colour while you scroll.
+
+The one approximation left is that CodeMirror's line positions come from
+estimated line heights, so very occasionally two neighbouring rows share a side
+instead of flipping. It is stable, never random.
 
 ## How the shared core works
 
