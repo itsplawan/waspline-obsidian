@@ -1,0 +1,71 @@
+> This repository is generated from [`itsplawan/waspline-reader-with-dp`](https://github.com/itsplawan/waspline-reader-with-dp). Do not edit it here: every release overwrites these files.
+
+# WaspLine Reader (Obsidian)
+
+Colour-gradient reading for Obsidian on desktop, iPad and iPhone.
+
+Phase 1 (this build) covers Markdown notes. The PDF reader is the next phase;
+it reuses the same rendering core as the browser extension.
+
+## Build
+
+```bash
+npm install --prefix obsidian
+node scripts/build-obsidian.cjs
+```
+
+That writes `obsidian/main.js`. Obsidian needs three files side by side in
+`.obsidian/plugins/waspline-reader/`:
+
+- `manifest.json`
+- `main.js`
+- `styles.css`
+
+## Install on a phone (BRAT)
+
+1. Obsidian → Settings → Community plugins → Browse → install **BRAT**.
+2. BRAT → *Add beta plugin* → `itsplawan/waspline-obsidian`.
+3. Enable **WaspLine Reader**, then open a note in Reading view.
+
+## Settings
+
+| Setting | Default | Notes |
+|---|---|---|
+| Enable | on | Ribbon icon and command toggle it |
+| Rendering mode | Line | Line paints each visual line; Glyph wraps spans for exact colours |
+| Apply colours in | Reading and editing | Reading view, editor, or both |
+| Start / End colour | blue / red | Same defaults as the extension |
+| Gradient length | 50 | Same scale as the extension: 50 fades across the whole line |
+| Fade colour | theme text | Blank follows the theme, so dark mode works |
+| Auto contrast | on | Lightens the palette on dark pages, like the extension |
+| Include headings | off | Off keeps headings plain and easy to scan |
+
+## How the gradient is drawn
+
+Reading view is painted line by line, matching the extension's text view:
+
+- one colour per visual line, `linear-gradient(dir, colour, text)` across that
+  line's own width;
+- the side flips every line (`270deg`, `90deg`, …);
+- the colour swaps every two lines;
+- the fade length is `gradientSize / 50 × 100%` of the line.
+
+Reading view is virtualised by Obsidian, so the starting phase comes from the
+section's text rather than a counter over the whole note. A line therefore keeps
+its colour no matter where you scroll, while everything inside a list or
+paragraph still alternates in order.
+
+On a dark page the colours are lifted 45% toward white (the text colour 88%),
+which is what the extension does; pure `#0000FF` is close to unreadable on a dark
+background and the clipped text loses subpixel smoothing.
+
+The editor has no per-line text measurement, so its fade is expressed in
+characters (around 40 at the default 50), like the extension's web-page mode.
+
+## How the shared core works
+
+`obsidian/src/main.js` imports `../../extension/js/waspline.js` directly. The
+build inlines it, so a fix to the Chrome core is picked up by the next plugin
+build with no copy step and no drift. `waspline.js` accepts an optional `root`
+element; the plugin passes the note's preview container so the effect never
+touches Obsidian's own UI.
