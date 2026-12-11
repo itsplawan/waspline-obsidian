@@ -1,4 +1,4 @@
-/* WaspLine Reader 0.1.1 — built from the WaspLine monorepo. Do not edit directly. */
+/* WaspLine Reader 0.1.2 — Copyright (C) 2026 Plawan — GPL-3.0-only — built from the WaspLine monorepo. Do not edit directly. */
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
 var __getOwnPropNames = Object.getOwnPropertyNames;
