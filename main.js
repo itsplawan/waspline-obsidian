@@ -1,4 +1,4 @@
-/* WaspLine Reader 0.1.0 — built from the WaspLine monorepo. Do not edit directly. */
+/* WaspLine Reader 0.1.1 — built from the WaspLine monorepo. Do not edit directly. */
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
 var __getOwnPropNames = Object.getOwnPropertyNames;
@@ -807,14 +807,6 @@ function fadePercent(size) {
   return Math.max(0, Math.min(200, s / 50 * 100));
 }
 function requestEditorPaint(plugin) {
-  for (const sv of document.querySelectorAll(".markdown-source-view.mod-cm6")) {
-    if (!sv.isConnected || !sv.offsetParent) continue;
-    const content = sv.querySelector(".cm-content");
-    const cm = content && content.cmTile && content.cmTile.view;
-    if (cm && typeof cm.requestMeasure === "function") {
-      cm.requestMeasure({ write: () => apply(plugin) });
-    }
-  }
   requestRefresh(plugin);
 }
 function apply(plugin) {
@@ -898,6 +890,7 @@ function paintLineGradients(plugin, s, fade, pal) {
     containers.push(el);
     watchScroller(plugin, el, () => requestRefresh(plugin));
     watchScroller(plugin, el.parentElement, () => requestRefresh(plugin));
+    watchPreviewDom(plugin, el);
   }
   const sig = JSON.stringify([
     pal.c1,
@@ -1062,9 +1055,17 @@ function measureLines(block) {
   return lines;
 }
 function watchScroller(plugin, el, handler) {
-  if (!el || el._wlWatched) return;
-  el._wlWatched = true;
+  if (!el || !plugin._wlScrollers || plugin._wlScrollers.has(el)) return;
+  plugin._wlScrollers.add(el);
   plugin.registerDomEvent(el, "scroll", handler, { passive: true });
+}
+function watchPreviewDom(plugin, container) {
+  const sizer = container.querySelector(".markdown-preview-sizer");
+  if (!sizer || !plugin._wlPreviewObservers || plugin._wlPreviewObservers.has(sizer)) return;
+  plugin._wlPreviewObservers.add(sizer);
+  const observer = new MutationObserver(() => requestRefresh(plugin));
+  observer.observe(sizer, { childList: true, subtree: true, characterData: true });
+  plugin.register(() => observer.disconnect());
 }
 function sectionLineMap(plugin) {
   const map = /* @__PURE__ */ new WeakMap();
@@ -1152,11 +1153,24 @@ function paintEditorLines(plugin, s, fade, pal) {
   }
 }
 function watchEditorDom(plugin, sv) {
-  const content = sv.querySelector(".cm-content");
-  if (!content || content._wlObserved) return;
-  content._wlObserved = true;
-  const observer = new MutationObserver(() => requestEditorPaint(plugin));
-  observer.observe(content, { childList: true, subtree: true, characterData: true });
+  const root = sv.querySelector(".cm-editor") || sv;
+  if (!plugin._wlEditorObservers || plugin._wlEditorObservers.has(root)) return;
+  plugin._wlEditorObservers.add(root);
+  const observer = new MutationObserver((records) => {
+    for (const record of records) {
+      const el = record.target;
+      if (record.type === "attributes" && el.nodeType === 1 && el.style.backgroundImage) continue;
+      requestEditorPaint(plugin);
+      return;
+    }
+  });
+  observer.observe(root, {
+    childList: true,
+    subtree: true,
+    characterData: true,
+    attributes: true,
+    attributeFilter: ["style", "class"]
+  });
   plugin.register(() => observer.disconnect());
 }
 function unpaintEditor(plugin) {
@@ -1293,6 +1307,9 @@ var WaspLinePlugin = class extends import_obsidian3.Plugin {
     this._wlPaintSig = null;
     this._wlBlockSig = /* @__PURE__ */ new WeakMap();
     this._wlEditorPainted = /* @__PURE__ */ new Set();
+    this._wlScrollers = /* @__PURE__ */ new WeakSet();
+    this._wlEditorObservers = /* @__PURE__ */ new WeakSet();
+    this._wlPreviewObservers = /* @__PURE__ */ new WeakSet();
     this.addSettingTab(new WaspLineSettingTab(this.app, this));
     this.addRibbonIcon("highlighter", "Toggle WaspLine", () => this.toggle());
     this.addCommand({
