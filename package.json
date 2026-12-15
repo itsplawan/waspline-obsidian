@@ -1,6 +1,6 @@
 {
   "name": "waspline-obsidian",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "private": true,
   "description": "WaspLine Reader for Obsidian: color-gradient reading for Markdown notes and PDFs.",
   "scripts": {
